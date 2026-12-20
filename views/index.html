@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Mantenimiento VMware</title>
+  <link rel="stylesheet" href="/public/style.css">
+</head>
+<body>
+  <header>
+    <h1>🛠 Mantenimiento VMware</h1>
+    <div>
+      <span id="mode-badge" class="badge">…</span>
+      <span id="conn-status">Conectando…</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel">
+      <label>Máquina virtual:</label>
+      <select id="vm-select"></select>
+      <button onclick="loadVmDetail()">Cargar</button>
+    </section>
+
+    <section class="panel" id="vm-status" style="display:none">
+      <h2 id="vm-name"></h2>
+      <div class="grid">
+        <div><strong>Estado:</strong> <span id="vm-power"></span></div>
+        <div><strong>CPU:</strong> <span id="vm-cpu"></span></div>
+        <div><strong>Memoria:</strong> <span id="vm-mem"></span> GB</div>
+        <div><strong>SO:</strong> <span id="vm-os"></span></div>
+        <div><strong>IP:</strong> <span id="vm-ip"></span></div>
+      </div>
+    </section>
+
+    <div class="grid-2" id="controls" style="display:none">
+      <section class="panel">
+        <h3>⚡ Energía</h3>
+        <button onclick="power('start')" class="btn green">Arrancar</button>
+        <button onclick="power('stop')" class="btn red">Parar</button>
+        <button onclick="power('restart')" class="btn orange">Reiniciar</button>
+      </section>
+
+      <section class="panel">
+        <h3>⚙️ Recursos</h3>
+        <label>CPU: <input type="number" id="in-cpu" min="1" max="64"></label>
+        <label>Memoria (GB): <input type="number" id="in-mem" min="1" max="512"></label>
+        <button onclick="applyResources()" class="btn blue">Aplicar</button>
+        <p class="hint">Si la VM está encendida y no admite hot-add, primero párALA.</p>
+      </section>
+
+      <section class="panel">
+        <h3>📸 Snapshots</h3>
+        <div id="snap-list"></div>
+        <hr>
+        <input type="text" id="snap-name" placeholder="Nombre del snapshot">
+        <input type="text" id="snap-desc" placeholder="Descripción (opcional)">
+        <label><input type="checkbox" id="snap-mem"> Incluir memoria</label>
+        <label><input type="checkbox" id="snap-quiesce"> Quiesce (requiere Tools)</label>
+        <button onclick="createSnapshot()" class="btn blue">Crear snapshot</button>
+      </section>
+
+      <section class="panel">
+        <h3>📋 Logs (vmware.log)</h3>
+        <button onclick="loadLogs()" class="btn">Cargar últimas 50 líneas</button>
+        <pre id="log-box"></pre>
+      </section>
+    </div>
+
+    <section class="panel" id="tasks-panel" style="display:none">
+      <h3>🕒 Tareas recientes</h3>
+      <div id="tasks-list"></div>
+    </section>
+
+    <div id="toast"></div>
+  </main>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    let currentVm = null;
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, {
+        headers: { 'Content-Type': 'application/json' },
+        ...opts
+      });
+      const json = await res.json();
+      if (!json.ok) throw new Error(json.error || 'Error desconocido');
+      return json;
+    }
+
+    function toast(msg, isError = false) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.className = isError ? 'toast error' : 'toast';
+      el.style.display = 'block';
+      setTimeout(() => el.style.display = 'none', 4000);
+    }
+
+    async function loadMode() {
+      try {
+        const r = await api('/api/mode');
+        const badge = $('mode-badge');
+        if (r.data.demo) {
+          badge.textContent = '🟡 MODO DEMO';
+          badge.className = 'badge demo';
+        } else {
+          badge.textContent = '🟢 MODO REAL';
+          badge.className = 'badge real';
+        }
+      } catch (e) { /* silencioso */ }
+    }
+
+    async function loadVms() {
+      try {
+        const r = await api('/api/vms');
+        const sel = $('vm-select');
+        sel.innerHTML = '<option value="">— Seleccionar —</option>';
+        r.data.forEach(vm => {
+          const opt = document.createElement('option');
+          opt.value = vm.Name;
+          opt.textContent = `${vm.Name} (${vm.PowerState})`;
+          sel.appendChild(opt);
+        });
+        $('conn-status').textContent = '✅ Conectado';
+        loadTasks();
+      } catch (e) {
+        $('conn-status').textContent = '❌ Sin conexión';
+        toast(e.message, true);
+      }
+    }
+
+    async function loadVmDetail() {
+      const name = $('vm-select').value;
+      if (!name) return;
+      currentVm = name;
+      try {
+        const r = await api(`/api/vms/${encodeURIComponent(name)}`);
+        const d = r.data;
+        $('vm-name').textContent = d.Name;
+        $('vm-power').textContent = d.PowerState;
+        $('vm-cpu').textContent = d.NumCpu;
+        $('vm-mem').textContent = d.MemoryGB;
+        $('vm-os').textContent = d.GuestOS || '—';
+        $('vm-ip').textContent = d.IP || '—';
+        $('in-cpu').value = d.NumCpu;
+        $('in-mem').value = d.MemoryGB;
+        $('vm-status').style.display = 'block';
+        $('controls').style.display = 'grid';
+        renderSnapshots(d.Snapshots || []);
+        loadTasks();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    function renderSnapshots(snaps) {
+      const box = $('snap-list');
+      if (!snaps.length) { box.innerHTML = '<em>Sin snapshots</em>'; return; }
+      box.innerHTML = snaps.map(s => `
+        <div class="snap-item">
+          <span><strong>${s.Name}</strong> — ${s.Created || ''}</span>
+          <button onclick="deleteSnapshot('${s.Name}')" class="btn small red">Eliminar</button>
+        </div>`).join('');
+    }
+
+    async function loadTasks() {
+      try {
+        const r = await api('/api/tasks');
+        $('tasks-panel').style.display = 'block';
+        $('tasks-list').innerHTML = r.data.map(t => `
+          <div class="snap-item">
+            <span><strong>${t.Name}</strong> — ${t.Description || ''}</span>
+            <span class="muted">${t.Target || ''} · ${t.Status || ''}</span>
+          </div>`).join('') || '<em>Sin tareas</em>';
+      } catch (e) { /* silencioso */ }
+    }
+
+    async function power(action) {
+      if (!currentVm) return;
+      if (action === 'stop' && !confirm(`¿Parar ${currentVm}?`)) return;
+      try {
+        const r = await api(`/api/vms/${encodeURIComponent(currentVm)}/power`, {
+          method: 'POST', body: JSON.stringify({ action })
+        });
+        toast(r.message);
+        loadVmDetail(); loadVms();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function applyResources() {
+      if (!currentVm) return;
+      try {
+        const r = await api(`/api/vms/${encodeURIComponent(currentVm)}/resources`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            numCpu: parseInt($('in-cpu').value),
+            memoryGB: parseInt($('in-mem').value)
+          })
+        });
+        toast(r.message);
+        loadVmDetail();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function createSnapshot() {
+      if (!currentVm) return;
+      const name = $('snap-name').value.trim();
+      if (!name) { toast('Nombre obligatorio', true); return; }
+      try {
+        const r = await api(`/api/vms/${encodeURIComponent(currentVm)}/snapshots`, {
+          method: 'POST',
+          body: JSON.stringify({
+            name,
+            description: $('snap-desc').value.trim(),
+            memory: $('snap-mem').checked,
+            quiesce: $('snap-quiesce').checked
+          })
+        });
+        toast(r.message);
+        $('snap-name').value = ''; $('snap-desc').value = '';
+        loadVmDetail();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function deleteSnapshot(snapName) {
+      if (!confirm(`¿Eliminar snapshot "${snapName}"?`)) return;
+      try {
+        const r = await api(
+          `/api/vms/${encodeURIComponent(currentVm)}/snapshots/${encodeURIComponent(snapName)}`,
+          { method: 'DELETE' }
+        );
+        toast(r.message);
+        loadVmDetail();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function loadLogs() {
+      if (!currentVm) return;
+      $('log-box').textContent = 'Cargando…';
+      try {
+        const r = await api(`/api/vms/${encodeURIComponent(currentVm)}/logs?lines=50`);
+        $('log-box').textContent = r.data.join('\n');
+      } catch (e) {
+        $('log-box').textContent = 'Error: ' + e.message;
+      }
+    }
+
+    loadMode();
+    loadVms();
+  </script>
+</body>
+</html>
