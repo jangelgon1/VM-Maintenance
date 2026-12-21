@@ -1,4 +1,4 @@
-function Write-Json {
+﻿function Write-Json {
     param($Data, [int]$Status = 200)
     Write-PodeJsonResponse -Value $Data -StatusCode $Status
 }

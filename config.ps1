@@ -1,36 +1,28 @@
-# ============================================================
+﻿# ============================================================
 #  CONFIGURACIÓN GLOBAL
 # ============================================================
 
-# >>> INTERRUPTOR MODO DEMO <<<
-#   $true  = modo demo (sin vCenter, datos simulados en memoria)
-#   $false = modo real (conecta a vCenter con PowerCLI)
-$script:DEMO_MODE = $true
-
-# --- Configuración vCenter (solo se usa si DEMO_MODE = $false) ---
+$script:DEMO_MODE = $true                     # true = demo, false = vCenter real
 $script:VCenterServer = "vcenter.ejemplo.local"
-
-# --- Modo de autenticación ---
-#   "Basic" = usuario/contraseña recuperados de SecretStore
-#   "OIDC"  = flujo OAuth -> SAML contra un proveedor OpenID Connect
-$script:AuthMode = "Basic"
-
-# --- Basic: nombre del secreto en SecretStore (NO la contraseña) ---
+$script:AuthMode = "Basic"                    # "Basic" | "OIDC"
 $script:VCenterSecretName = "vcenter-cred"
-
-# --- OIDC: configuración del proveedor de identidad ---
 $script:OIDC = @{
-    TokenEndpointUrl        = "https://idp.ejemplo.local/oauth2/token"
+    TokenEndpointUrl         = "https://idp.ejemplo.local/oauth2/token"
     AuthorizationEndpointUrl = "https://idp.ejemplo.local/oauth2/authorize"
-    RedirectUrl             = "http://localhost:8844/auth"
-    ClientId                = "powercli-native"
-    ClientSecretName        = "oidc-client-secret"   # Nombre en SecretStore, NO el secreto
+    RedirectUrl              = "http://localhost:8844/auth"
+    ClientId                 = "powercli-native"
+    ClientSecretName         = "oidc-client-secret"
 }
-
-# --- Configuración del servidor web ---
 $script:WebPort = 8080
-
-# --- Comportamiento TLS hacia vCenter ---
-#   "Ignore"  = laboratorio (no valida certificado)
-#   "Fail"    = producción (valida certificado; requiere CA confiable en el host)
 $script:VCTlsAction = "Ignore"
+
+# Exportar a global para que Pode lo vea en sus hilos
+$global:VMConfig = @{
+    DEMO_MODE         = $script:DEMO_MODE
+    VCenterServer     = $script:VCenterServer
+    AuthMode          = $script:AuthMode
+    VCenterSecretName = $script:VCenterSecretName
+    OIDC              = $script:OIDC
+    WebPort           = $script:WebPort
+    VCTlsAction       = $script:VCTlsAction
+}

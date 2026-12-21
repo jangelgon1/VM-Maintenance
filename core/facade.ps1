@@ -1,27 +1,18 @@
-# ============================================================
-#  FACHADA: los módulos de rutas usan SIEMPRE estas funciones.
-#  Según $script:DEMO_MODE, redirige a demo o a PowerCLI real.
-# ============================================================
+﻿function Use-Demo { return [bool]$global:VMConfig.DEMO_MODE }
 
-function Use-Demo { return [bool]$script:DEMO_MODE }
-
-# ---------- Listar VMs ----------
 function Get-VMList {
-    if (Use-Demo) {
-        return Demo-ListVMs
-    } else {
-        Connect-VCenterIfNeeded | Out-Null
-        return Get-VM | Select-Object Name, PowerState, NumCpu, MemoryGB,
-            @{N='GuestOS';E={$_.Guest.OSFullName}},
-            @{N='IP';E={$_.Guest.IPAddress -join ', '}} | Sort-Object Name
-    }
+    if (Use-Demo) { return ,@(Demo-ListVMs) }
+    Connect-VCenterIfNeeded | Out-Null
+    $list = Get-VM | Select-Object Name, PowerState, NumCpu, MemoryGB,
+        @{N='GuestOS';E={$_.Guest.OSFullName}},
+        @{N='IP';E={$_.Guest.IPAddress -join ', '}} | Sort-Object Name
+    return ,@($list)
 }
 
-# ---------- Detalle de una VM ----------
 function Get-VMDetail {
     param([string]$Name)
     if (Use-Demo) {
-        $d = Demo-GetVM $Name
+        $d = Demo-GetVM -Name $Name
         return [pscustomobject]@{
             Name       = $d.Name
             PowerState = $d.PowerState
@@ -31,47 +22,49 @@ function Get-VMDetail {
             IP         = $d.IP
             Snapshots  = @($d.Snapshots)
         }
-    } else {
-        Connect-VCenterIfNeeded | Out-Null
-        $vm = Get-VM -Name $Name -ErrorAction Stop
-        $snaps = Get-Snapshot -VM $vm -ErrorAction SilentlyContinue |
-            Select-Object Name, Description, Created, SizeGB
-        return [pscustomobject]@{
-            Name       = $vm.Name
-            PowerState = $vm.PowerState.ToString()
-            NumCpu     = $vm.NumCpu
-            MemoryGB   = $vm.MemoryGB
-            GuestOS    = $vm.Guest.OSFullName
-            IP         = ($vm.Guest.IPAddress -join ', ')
-            Snapshots  = @($snaps)
-        }
-    }
-}
-
-# ---------- Energía ----------
-function Invoke-PowerAction {
-    param([string]$Name, [string]$Action)
-    if (Use-Demo) {
-        Demo-PowerVM -Name $Name -Action $Action
-        return
     }
     Connect-VCenterIfNeeded | Out-Null
     $vm = Get-VM -Name $Name -ErrorAction Stop
-    switch ($Action) {
-        'start'   { Start-VM   -VM $vm -Confirm:$false | Out-Null }
-        'stop'    { Stop-VM    -VM $vm -Confirm:$false | Out-Null }
-        'restart' { Restart-VM -VM $vm -Confirm:$false | Out-Null }
-        default   { throw "Acción no válida: $Action" }
+    $snaps = @(Get-Snapshot -VM $vm -ErrorAction SilentlyContinue | Select-Object Name, Description, Created, SizeGB)
+    return [pscustomobject]@{
+        Name       = $vm.Name
+        PowerState = $vm.PowerState.ToString()
+        NumCpu     = $vm.NumCpu
+        MemoryGB   = $vm.MemoryGB
+        GuestOS    = $vm.Guest.OSFullName
+        IP         = ($vm.Guest.IPAddress -join ', ')
+        Snapshots  = $snaps
     }
 }
 
-# ---------- Recursos ----------
+function Invoke-PowerAction {
+    param([string]$Name, [string]$Action)
+    if (Use-Demo) { Demo-PowerVM -Name $Name -Action $Action; return }
+
+    Connect-VCenterIfNeeded | Out-Null
+    $vm = Get-VM -Name $Name -ErrorAction Stop
+    $state = $vm.PowerState.ToString()
+
+    switch ($Action) {
+        'start' {
+            if ($state -eq 'PoweredOn') { throw "La VM $Name ya está encendida." }
+            Start-VM -VM $vm -Confirm:$false | Out-Null
+        }
+        'stop' {
+            if ($state -eq 'PoweredOff') { throw "La VM $Name ya está apagada." }
+            Stop-VM -VM $vm -Confirm:$false | Out-Null
+        }
+        'restart' {
+            if ($state -eq 'PoweredOff') { throw "No se puede reiniciar $Name porque está apagada." }
+            Restart-VM -VM $vm -Confirm:$false | Out-Null
+        }
+        default { throw "Acción no válida: $Action" }
+    }
+}
+
 function Set-VMResources {
     param([string]$Name, [Nullable[int]]$NumCpu, [Nullable[int]]$MemoryGB)
-    if (Use-Demo) {
-        Demo-SetResources -Name $Name -NumCpu $NumCpu -MemoryGB $MemoryGB
-        return
-    }
+    if (Use-Demo) { Demo-SetResources -Name $Name -NumCpu $NumCpu -MemoryGB $MemoryGB; return }
     Connect-VCenterIfNeeded | Out-Null
     $vm = Get-VM -Name $Name -ErrorAction Stop
     $params = @{ VM = $vm; Confirm = $false }
@@ -80,13 +73,9 @@ function Set-VMResources {
     Set-VM @params | Out-Null
 }
 
-# ---------- Snapshots ----------
 function New-VMSnapshot {
     param([string]$Name, [string]$SnapName, [string]$Description, [bool]$Memory, [bool]$Quiesce)
-    if (Use-Demo) {
-        Demo-NewSnapshot -Name $Name -SnapName $SnapName -Description $Description
-        return
-    }
+    if (Use-Demo) { Demo-NewSnapshot -Name $Name -SnapName $SnapName -Description $Description; return }
     Connect-VCenterIfNeeded | Out-Null
     $vm = Get-VM -Name $Name -ErrorAction Stop
     New-Snapshot -VM $vm -Name $SnapName -Description $Description `
@@ -95,59 +84,44 @@ function New-VMSnapshot {
 
 function Remove-VMSnapshot {
     param([string]$Name, [string]$SnapName)
-    if (Use-Demo) {
-        Demo-RemoveSnapshot -Name $Name -SnapName $SnapName
-        return
-    }
+    if (Use-Demo) { Demo-RemoveSnapshot -Name $Name -SnapName $SnapName; return }
     Connect-VCenterIfNeeded | Out-Null
     $vm   = Get-VM -Name $Name -ErrorAction Stop
     $snap = Get-Snapshot -VM $vm -Name $SnapName -ErrorAction Stop
     Remove-Snapshot -Snapshot $snap -RemoveChildren -Confirm:$false | Out-Null
 }
 
-# ---------- Logs ----------
-function Get-VMLogs {
-    param([string]$Name, [int]$Lines = 50)
-    if (Use-Demo) {
-        return Demo-GetLogs -Name $Name -Lines $Lines
-    }
-    Connect-VCenterIfNeeded | Out-Null
-    $vm = Get-VM -Name $Name -ErrorAction Stop
-    $vmxPath = $vm.ExtensionData.Config.Files.VmPathName
-    if ($vmxPath -match '^\[(.+?)\]\s+(.+)/([^/]+)\.vmx$') {
-        $logDatastorePath = "[$($Matches[1])] $($Matches[2])/vmware.log"
-        $tmp = Join-Path $env:TEMP "vmware-$Name.log"
-        Copy-DatastoreItem -Item $logDatastorePath -Destination $tmp -Force -ErrorAction Stop
-        $content = Get-Content -Path $tmp -Tail $Lines -ErrorAction Stop
-        Remove-Item $tmp -Force -ErrorAction SilentlyContinue
-        return $content
-    } else {
-        throw "No se pudo resolver la ruta del datastore"
-    }
-}
-
-# ---------- Tareas ----------
-function Get-VMTasks {
-    param([int]$Limit = 30)
-    if (Use-Demo) {
-        return Demo-GetTasks | Select-Object -First $Limit
-    }
-    Connect-VCenterIfNeeded | Out-Null
-    return Get-Task -Status Success, Error -ErrorAction SilentlyContinue |
-        Sort-Object StartTime -Descending |
-        Select-Object -First $Limit Name, Description, StartTime, Status,
-            @{N='Target';E={$_.Object.Name}}
-}
-
-# ---------- Restore ----------
 function Restore-VMSnapshot {
     param([string]$Name, [string]$SnapName)
-    if (Use-Demo) {
-        # simulación
-        return
-    }
+    if (Use-Demo) { Demo-RestoreSnapshot -Name $Name -SnapName $SnapName; return }
     Connect-VCenterIfNeeded | Out-Null
     $vm   = Get-VM -Name $Name -ErrorAction Stop
     $snap = Get-Snapshot -VM $vm -Name $SnapName -ErrorAction Stop
     Set-VM -VM $vm -Snapshot $snap -Confirm:$false | Out-Null
+}
+
+function Get-VMLogs {
+    param([string]$Name, [int]$Lines = 50)
+    if (Use-Demo) { return ,@(Demo-GetLogs -Name $Name -Lines $Lines) }
+    Connect-VCenterIfNeeded | Out-Null
+    $vm = Get-VM -Name $Name -ErrorAction Stop
+    $vmxPath = $vm.ExtensionData.Config.Files.VmPathName
+    if ($vmxPath -match '^\[(.+?)\]\s+(.+)/([^/]+)\.vmx$') {
+        $logPath = "[$($Matches[1])] $($Matches[2])/vmware.log"
+        $tmp = Join-Path $env:TEMP "vmware-$Name.log"
+        Copy-DatastoreItem -Item $logPath -Destination $tmp -Force -ErrorAction Stop
+        $content = @(Get-Content -Path $tmp -Tail $Lines -ErrorAction Stop)
+        Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+        return $content
+    }
+    throw "No se pudo resolver la ruta del datastore"
+}
+
+function Get-VMTasks {
+    param([int]$Limit = 30)
+    if (Use-Demo) { return ,@(Demo-GetTasks | Select-Object -First $Limit) }
+    Connect-VCenterIfNeeded | Out-Null
+    return ,@(Get-Task -Status Success, Error -ErrorAction SilentlyContinue |
+        Sort-Object StartTime -Descending |
+        Select-Object -First $Limit Name, Description, StartTime, Status, @{N='Target';E={$_.Object.Name}})
 }

@@ -1,0 +1,23 @@
+{
+  "7662480f26964c60a8b3a67f7347e589": {
+    "SessionId": "7662480f26964c60a8b3a67f7347e589",
+    "User": "demo",
+    "VCenter": "vcenter-demo.ejemplo.local",
+    "Created": "2026-12-21T19:17:19.6766454+01:00",
+    "LastSeen": "2026-12-21T19:17:19.6783863+01:00"
+  },
+  "0bf1fa20478d49baa45825e21667a5a0": {
+    "SessionId": "0bf1fa20478d49baa45825e21667a5a0",
+    "User": "demo",
+    "VCenter": "vcenter-demo.ejemplo.local",
+    "Created": "2026-12-21T19:36:32.8250995+01:00",
+    "LastSeen": "2026-12-21T19:36:32.8251421+01:00"
+  },
+  "47d7838166a14a43b7c1c901e1004658": {
+    "SessionId": "47d7838166a14a43b7c1c901e1004658",
+    "User": "demo",
+    "VCenter": "vcenter-demo.ejemplo.local",
+    "Created": "2026-12-21T19:27:38.0027933+01:00",
+    "LastSeen": "2026-12-21T19:27:38.0037986+01:00"
+  }
+}

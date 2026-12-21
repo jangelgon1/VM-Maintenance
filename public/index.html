@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <title>Mantenimiento VMware</title>
+  <link rel="stylesheet" href="/public/style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🛠</text></svg>">
+</head>
+<body>
+  <header>
+    <h1>🛠 Mantenimiento VMware</h1>
+    <div class="header-right">
+      <span id="mode-badge" class="badge">…</span>
+      <span id="conn-status">Conectando…</span>
+      <span id="user-badge" class="muted" style="display:none"></span>
+      <button id="logout-btn" class="btn small red" onclick="logoutSubmit()" title="Cerrar sesión" style="display:none">🚪 Salir</button>
+      <button id="log-toggle-btn" class="btn small" onclick="togglePowerCliLog()" title="Ver comandos PowerCLI" style="display:none">🧾 PowerCLI</button>
+      <button id="audit-toggle-btn" class="btn small" onclick="toggleAudit()" title="Ver auditoría">📚 Auditoría</button>
+      <button id="theme-btn" class="btn small" onclick="toggleTheme()" title="Cambiar tema">🌙</button>
+    </div>
+  </header>
+
+  <!-- Login overlay -->
+  <div id="login-overlay" style="display:none">
+    <div class="panel" style="max-width:480px;margin:60px auto">
+      <h2>Iniciar sesión</h2>
+      <p class="hint">Introduce tus credenciales de vCenter.</p>
+      <label for="login-vcenter"><strong>vCenter:</strong></label>
+      <select id="login-vcenter"></select>
+      <div class="row" style="margin-bottom:8px">
+        <input type="text" id="login-new-vcenter" placeholder="Añadir vCenter (host o IP)">
+        <button class="btn small" onclick="loginAddVCenter()">Añadir</button>
+      </div>
+      <label for="login-user"><strong>Usuario:</strong></label>
+      <input type="text" id="login-user" placeholder="usuario@vsphere.local" autocomplete="username">
+      <label for="login-pass"><strong>Contraseña:</strong></label>
+      <input type="password" id="login-pass" placeholder="••••••••" autocomplete="current-password">
+      <div class="row" style="justify-content:flex-end;margin-top:12px">
+        <button class="btn blue" id="login-btn" onclick="loginSubmit(this)">Entrar</button>
+      </div>
+    </div>
+  </div>
+
+  <main>
+    <section class="panel">
+      <label>Máquina virtual:</label>
+      <select id="vm-select" onchange="loadVmDetail()"></select>
+    </section>
+
+    <section class="panel" id="vm-status" style="display:none">
+      <h2 id="vm-name"></h2>
+      <div class="grid">
+        <div><strong>Estado:</strong> <span id="vm-power"></span></div>
+        <div><strong>CPU:</strong> <span id="vm-cpu"></span></div>
+        <div><strong>Memoria:</strong> <span id="vm-mem"></span> GB</div>
+        <div><strong>SO:</strong> <span id="vm-os"></span></div>
+        <div><strong>IP:</strong> <span id="vm-ip"></span></div>
+        <div><strong>Host:</strong> <span id="vm-host"></span></div>
+        <div><strong>Clúster:</strong> <span id="vm-cluster"></span></div>
+        <div><strong>Datastore(s):</strong> <span id="vm-ds"></span></div>
+        <div><strong>VMware Tools:</strong> <span id="vm-tools"></span></div>
+        <div><strong>HW versión:</strong> <span id="vm-hw"></span></div>
+        <div><strong>Uptime:</strong> <span id="vm-uptime"></span></div>
+      </div>
+      <hr>
+      <label for="in-notes"><strong>Notas de la máquina virtual:</strong></label>
+      <div class="row">
+        <textarea id="in-notes" rows="2" placeholder="Anotaciones del operador…"></textarea>
+        <button onclick="saveNotes(this)" class="btn blue">Guardar notas</button>
+      </div>
+    </section>
+
+    <section class="panel" id="powercli-panel" style="display:none">
+      <div class="panel-header">
+        <h3>🧾 Comandos PowerCLI ejecutados</h3>
+        <div class="panel-header-actions">
+          <button class="btn small" onclick="refreshPowerCliLog()">Refrescar</button>
+          <button class="btn small red" onclick="clearPowerCliLog()">Limpiar</button>
+        </div>
+      </div>
+      <div id="powercli-log-body" class="powercli-log-body">
+        <em>Sin comandos registrados todavía.</em>
+      </div>
+    </section>
+
+    <section class="panel" id="audit-panel" style="display:none">
+      <div class="panel-header">
+        <h3>📚 Auditoría de operaciones</h3>
+        <div class="panel-header-actions">
+          <input type="date" id="audit-date" onchange="refreshAudit()" style="width:auto">
+          <button class="btn small" onclick="refreshAudit()">Refrescar</button>
+        </div>
+      </div>
+      <div id="audit-body" class="powercli-log-body">
+        <em>Sin registros.</em>
+      </div>
+    </section>
+
+    <div class="grid-2" id="controls" style="display:none">
+      <section class="panel">
+        <h3>⚡ Energía</h3>
+        <button id="btn-start"   onclick="power('start', this)"   class="btn green">Arrancar</button>
+        <button id="btn-stop"    onclick="power('stop', this)"    class="btn red">Parar</button>
+        <button id="btn-restart" onclick="power('restart', this)" class="btn orange">Reiniciar</button>
+      </section>
+
+      <section class="panel">
+        <h3>⚙️ Recursos</h3>
+        <label>CPU: <input type="number" id="in-cpu" min="1" max="64"></label>
+        <label>Memoria (GB): <input type="number" id="in-mem" min="1" max="512"></label>
+        <button onclick="applyResources(this)" class="btn blue">Aplicar</button>
+        <p class="hint">Si la VM está encendida y no admite hot-add, primero apágala (en demo también aplica).</p>
+      </section>
+
+      <section class="panel">
+        <h3>📸 Snapshots</h3>
+        <div id="snap-list"></div>
+        <hr>
+        <input type="text" id="snap-name" placeholder="Nombre del snapshot">
+        <input type="text" id="snap-desc" placeholder="Descripción (opcional)">
+        <label><input type="checkbox" id="snap-mem"> Incluir memoria</label>
+        <label><input type="checkbox" id="snap-quiesce"> Quiesce (requiere Tools)</label>
+        <button onclick="createSnapshot(this)" class="btn blue">Crear snapshot</button>
+      </section>
+
+      <section class="panel">
+        <h3>📋 Logs (vmware.log)</h3>
+        <button onclick="loadLogs(this)" class="btn">Cargar últimas 50 líneas</button>
+        <pre id="log-box"></pre>
+      </section>
+    </div>
+
+    <section class="panel" id="tasks-panel" style="display:none">
+      <h3>🕒 Tareas recientes</h3>
+      <div id="tasks-list"></div>
+    </section>
+
+    <div id="toast"></div>
+
+    <div id="confirm-modal" class="modal" style="display:none">
+      <div class="modal-content" style="max-width:480px">
+        <div class="modal-header">
+          <h3 id="confirm-title">Confirmar operación</h3>
+        </div>
+        <div class="modal-body" style="font-family:inherit;font-size:.9rem">
+          <p id="confirm-message" style="margin-bottom:10px"></p>
+          <label for="confirm-reason"><strong>Motivo (opcional):</strong></label>
+          <input type="text" id="confirm-reason" placeholder="Ej.: ventana de mantenimiento, ticket INC-123…">
+          <div class="row" style="justify-content:flex-end;margin-top:12px">
+            <button class="btn" onclick="closeConfirm(false)">Cancelar</button>
+            <button class="btn red" id="confirm-ok" onclick="closeConfirm(true)">Confirmar</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+  (function () {
+    'use strict';
+    const $ = id => document.getElementById(id);
+    let currentVm = null;
+
+    // ---------- Tema ----------
+    function applyTheme(theme) {
+      document.documentElement.setAttribute('data-theme', theme);
+      const b = $('theme-btn');
+      if (b) b.textContent = theme === 'dark' ? '☀️' : '🌙';
+      try { localStorage.setItem('vmmaint-theme', theme); } catch (e) {}
+    }
+    window.toggleTheme = function () {
+      const cur = document.documentElement.getAttribute('data-theme') || 'light';
+      applyTheme(cur === 'dark' ? 'light' : 'dark');
+    };
+    (function initTheme() {
+      let saved = null;
+      try { saved = localStorage.getItem('vmmaint-theme'); } catch (e) {}
+      if (saved) applyTheme(saved);
+      else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) applyTheme('dark');
+    })();
+
+    // ---------- Utilidades ----------
+    function fmtDate(s) {
+      if (!s) return '';
+      const d = new Date(s);
+      return isNaN(d) ? s : d.toLocaleString();
+    }
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, m => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[m]));
+    }
+    function withBusy(btn, label) {
+      if (!btn) return function () {};
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '⏳ ' + (label || 'Ejecutando…');
+      return function () { btn.disabled = false; btn.textContent = orig; };
+    }
+
+    async function api(url, opts) {
+      opts = opts || {};
+      opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+      const res = await fetch(url, opts);
+      const text = await res.text();
+      let json;
+      try { json = JSON.parse(text); }
+      catch (e) { throw new Error('Respuesta no JSON: ' + text.slice(0, 120)); }
+      if (!json.ok) throw new Error(json.error || 'Error desconocido');
+      return json;
+    }
+
+    function toast(msg, isError) {
+      const el = $('toast');
+      if (!el) return;
+      el.textContent = msg;
+      el.className = isError ? 'toast error' : 'toast';
+      el.style.display = 'block';
+      setTimeout(function () { el.style.display = 'none'; }, 4000);
+    }
+
+    // ---------- Modal confirmación ----------
+    let confirmResolver = null;
+    window.askConfirm = function (title, message) {
+      return new Promise(function (resolve) {
+        confirmResolver = resolve;
+        $('confirm-title').textContent   = title;
+        $('confirm-message').textContent = message || '';
+        $('confirm-reason').value = '';
+        $('confirm-modal').style.display = 'flex';
+      });
+    };
+    window.closeConfirm = function (ok) {
+      $('confirm-modal').style.display = 'none';
+      if (confirmResolver) {
+        confirmResolver(ok ? { reason: $('confirm-reason').value.trim() } : false);
+        confirmResolver = null;
+      }
+    };
+
+    function updatePowerButtons(powerState) {
+      const isOn  = powerState === 'PoweredOn';
+      const isOff = powerState === 'PoweredOff';
+      $('btn-start').disabled = isOn;
+      $('btn-stop').disabled = isOff;
+      $('btn-restart').disabled = !isOn;
+    }
+
+    // ---------- Carga ----------
+    window.loadMode = async function () {
+      try {
+        const r = await api('/api/mode');
+        const badge = $('mode-badge');
+        if (r.data.demo) { badge.textContent = '🟡 MODO DEMO'; badge.className = 'badge demo'; }
+        else             { badge.textContent = '🟢 MODO REAL'; badge.className = 'badge real'; }
+      } catch (e) { console.warn('loadMode', e); }
+    };
+
+    window.loadVms = async function () {
+      try {
+        const r = await api('/api/vms');
+        const sel = $('vm-select');
+        const prev = currentVm;
+        sel.innerHTML = '<option value="">— Seleccionar —</option>';
+        r.data.forEach(function (vm) {
+          const opt = document.createElement('option');
+          opt.value = vm.Name;
+          opt.textContent = vm.Name + ' (' + vm.PowerState + ')';
+          sel.appendChild(opt);
+        });
+        if (prev && r.data.some(v => v.Name === prev)) {
+          sel.value = prev;
+        } else if (!prev && r.data.length > 0) {
+          sel.value = r.data[0].Name;
+          window.loadVmDetail();
+        }
+        $('conn-status').textContent = '✅ Conectado';
+        window.loadTasks();
+      } catch (e) {
+        $('conn-status').textContent = '❌ Sin conexión';
+        toast(e.message, true);
+      }
+    };
+
+    window.loadVmDetail = async function () {
+      const name = $('vm-select').value;
+      if (!name) return;
+      currentVm = name;
+      try {
+        const r = await api('/api/vms/' + encodeURIComponent(name));
+        const d = r.data;
+        $('vm-name').textContent    = d.Name;
+        $('vm-power').textContent   = d.PowerState;
+        $('vm-cpu').textContent     = d.NumCpu;
+        $('vm-mem').textContent     = d.MemoryGB;
+        $('vm-os').textContent      = d.GuestOS || '—';
+        $('vm-ip').textContent      = d.IP || '—';
+        $('vm-host').textContent    = d.Host || '—';
+        $('vm-cluster').textContent = d.Cluster || '—';
+        $('vm-ds').textContent      = (d.Datastores || []).join(', ') || '—';
+        $('vm-tools').textContent   = d.ToolsStatus || '—';
+        $('vm-hw').textContent      = d.HardwareVersion || '—';
+        $('vm-uptime').textContent  = d.Uptime || '—';
+        $('in-cpu').value = d.NumCpu;
+        $('in-mem').value = d.MemoryGB;
+        $('in-notes').value = d.Notes || '';
+        $('vm-status').style.display = 'block';
+        $('controls').style.display = 'grid';
+        updatePowerButtons(d.PowerState);
+        renderSnapshots(d.Snapshots || []);
+        window.loadTasks();
+      } catch (e) { toast(e.message, true); }
+    };
+
+    function renderSnapshots(snaps) {
+      const box = $('snap-list');
+      if (!snaps.length) { box.innerHTML = '<em>Sin snapshots</em>'; return; }
+      box.innerHTML = snaps.map(function (s) {
+        const n = escapeHtml(s.Name);
+        return '<div class="snap-item">' +
+          '<span><strong>' + n + '</strong> — ' + fmtDate(s.Created) + '<br>' +
+          '<small class="muted">' + escapeHtml(s.Description || '') + '</small></span>' +
+          '<span>' +
+          '<button onclick="restoreSnapshot(\'' + n + '\', this)" class="btn small blue">Restaurar</button>' +
+          '<button onclick="deleteSnapshot(\'' + n + '\', this)" class="btn small red">Eliminar</button>' +
+          '</span></div>';
+      }).join('');
+    }
+
+    window.loadTasks = async function () {
+      try {
+        const r = await api('/api/tasks');
+        $('tasks-panel').style.display = 'block';
+        $('tasks-list').innerHTML = r.data.map(function (t) {
+          return '<div class="snap-item">' +
+            '<span><strong>' + escapeHtml(t.Name) + '</strong> — ' + escapeHtml(t.Description || '') + '</span>' +
+            '<span class="muted">' + escapeHtml(t.Target || '') + ' · ' + escapeHtml(t.Status || '') +
+            ' · ' + fmtDate(t.StartTime) + '</span></div>';
+        }).join('') || '<em>Sin tareas</em>';
+      } catch (e) {}
+    };
+
+    // ---------- Acciones ----------
+    window.power = async function (action, btn) {
+      if (!currentVm) return;
+      const labels = { start: 'arrancar', stop: 'parar', restart: 'reiniciar' };
+      let reason = '';
+      if (action !== 'start') {
+        const msg = action === 'stop' ? 'Los servicios en ejecución se detendrán.' : 'La VM se reiniciará.';
+        const c = await askConfirm(
+          '¿' + labels[action].charAt(0).toUpperCase() + labels[action].slice(1) + ' ' + currentVm + '?', msg);
+        if (!c) return;
+        reason = c.reason;
+      }
+      const done = withBusy(btn);
+      try {
+        const r = await api('/api/vms/' + encodeURIComponent(currentVm) + '/power', {
+          method: 'POST', body: JSON.stringify({ action: action, reason: reason })
+        });
+        toast(r.message);
+        await window.loadVmDetail();
+        await window.loadVms();
+        refreshIfVisible();
+      } catch (e) { toast(e.message, true); }
+      finally { done(); }
+    };
+
+    window.applyResources = async function (btn) {
+      if (!currentVm) return;
+      const isOn = $('vm-power').textContent === 'PoweredOn';
+      let reason = '';
+      if (isOn) {
+        const c = await askConfirm('¿Cambiar recursos en ' + currentVm + '?',
+          'La VM está encendida. Si no admite hot-add el cambio fallará.');
+        if (!c) return;
+        reason = c.reason;
+      }
+      const done = withBusy(btn, 'Aplicando…');
+      try {
+        const r = await api('/api/vms/' + encodeURIComponent(currentVm) + '/resources', {
+          method: 'PATCH',
+          body: JSON.stringify({
+            numCpu: parseInt($('in-cpu').value, 10),
+            memoryGB: parseInt($('in-mem').value, 10),
+            reason: reason
+          })
+        });
+        toast(r.message);
+        window.loadVmDetail();
+        refreshIfVisible();
+      } catch (e) { toast(e.message, true); }
+      finally { done(); }
+    };
+
+    window.saveNotes = async function (btn) {
+      if (!currentVm) return;
+      const done = withBusy(btn, 'Guardando…');
+      try {
+        const r = await api('/api/vms/' + encodeURIComponent(currentVm) + '/notes', {
+          method: 'PATCH', body: JSON.stringify({ notes: $('in-notes').value })
+        });
+        toast(r.message);
+        refreshIfVisible();
+      } catch (e) { toast(e.message, true); }
+      finally { done(); }
+    };
+
+    window.createSnapshot = async function (btn) {
+      if (!currentVm) return;
+      const name = $('snap-name').value.trim();
+      if (!name) { toast('Nombre obligatorio', true); return; }
+      const done = withBusy(btn, 'Creando…');
+      try {
+        const r = await api('/api/vms/' + encodeURIComponent(currentVm) + '/snapshots', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: name,
+            description: $('snap-desc').value.trim(),
+            memory: $('snap-mem').checked,
+            quiesce: $('snap-quiesce').checked
+          })
+        });
+        toast(r.message);
+        $('snap-name').value = ''; $('snap-desc').value = '';
+        window.loadVmDetail();
+        refreshIfVisible();
+      } catch (e) { toast(e.message, true); }
+      finally { done(); }
+    };
+
+    window.deleteSnapshot = async function (snapName, btn) {
+      const c = await askConfirm('¿Eliminar el snapshot "' + snapName + '"?', 'Se eliminará de ' + currentVm + '.');
+      if (!c) return;
+      const done = withBusy(btn, 'Eliminando…');
+      try {
+        const r = await api('/api/vms/' + encodeURIComponent(currentVm) + '/snapshots/' + encodeURIComponent(snapName),
+          { method: 'DELETE', body: JSON.stringify({ reason: c.reason }) });
+        toast(r.message);
+        window.loadVmDetail();
+        refreshIfVisible();
+      } catch (e) { toast(e.message, true); }
+      finally { done(); }
+    };
+
+    window.restoreSnapshot = async function (snapName, btn) {
+      const c = await askConfirm('¿Restaurar ' + currentVm + ' al snapshot "' + snapName + '"?',
+        'Se perderá el estado actual de la VM.');
+      if (!c) return;
+      const done = withBusy(btn, 'Restaurando…');
+      try {
+        const r = await api('/api/vms/' + encodeURIComponent(currentVm) + '/snapshots/' + encodeURIComponent(snapName) + '/restore',
+          { method: 'POST', body: JSON.stringify({ reason: c.reason }) });
+        toast(r.message);
+        window.loadVmDetail();
+        refreshIfVisible();
+      } catch (e) { toast(e.message, true); }
+      finally { done(); }
+    };
+
+    window.loadLogs = async function (btn) {
+      if (!currentVm) return;
+      const done = withBusy(btn, 'Cargando…');
+      $('log-box').textContent = '⏳ Cargando…';
+      try {
+        const r = await api('/api/vms/' + encodeURIComponent(currentVm) + '/logs?lines=50');
+        $('log-box').textContent = r.data.join('\n');
+      } catch (e) {
+        $('log-box').textContent = 'Error: ' + e.message;
+      }
+      finally { done(); }
+    };
+
+    // ---------- Panel PowerCLI ----------
+    let powerCliLogEnabled = false;
+    let powerCliTimer = null;
+
+    window.initPowerCliLog = async function () {
+      try {
+        const r = await api('/api/powercli-log?limit=1');
+        powerCliLogEnabled = !!r.enabled;
+        if (powerCliLogEnabled) {
+          $('log-toggle-btn').style.display = 'inline-block';
+        }
+      } catch (e) { console.warn('PowerCLI log', e); }
+    };
+
+    window.togglePowerCliLog = function () {
+      const panel = $('powercli-panel');
+      const visible = panel.style.display === 'block';
+      panel.style.display = visible ? 'none' : 'block';
+      if (!visible) {
+        window.refreshPowerCliLog();
+        if (powerCliTimer) clearInterval(powerCliTimer);
+        powerCliTimer = setInterval(window.refreshPowerCliLog, 3000);
+      } else if (powerCliTimer) {
+        clearInterval(powerCliTimer);
+        powerCliTimer = null;
+      }
+    };
+
+    window.refreshPowerCliLog = async function () {
+      if (!powerCliLogEnabled) return;
+      const body = $('powercli-log-body');
+      try {
+        const r = await api('/api/powercli-log?limit=100');
+        if (!r.data.length) { body.innerHTML = '<em>Sin comandos registrados todavía.</em>'; return; }
+        body.innerHTML = r.data.map(function (e) {
+          return '<div class="log-entry ' + (e.Result === 'ERROR' ? 'log-error' : '') + '">' +
+            '<div class="log-meta">' +
+              '<span class="log-mode ' + (e.Mode === 'DEMO' ? 'mode-demo' : 'mode-real') + '">' + e.Mode + '</span>' +
+              '<span class="muted">' + fmtDate(e.Timestamp) + '</span>' +
+              '<span class="log-result ' + (e.Result === 'ERROR' ? 'bad' : 'good') + '">' + e.Result + '</span>' +
+            '</div>' +
+            '<code>' + escapeHtml(e.Command) + '</code>' +
+            (e.Note ? '<div class="log-note">' + escapeHtml(e.Note) + '</div>' : '') +
+          '</div>';
+        }).join('');
+      } catch (e) { body.innerHTML = '<em>Error: ' + escapeHtml(e.message) + '</em>'; }
+    };
+
+    window.clearPowerCliLog = async function () {
+      if (!confirm('¿Vaciar el registro de comandos?')) return;
+      try {
+        await api('/api/powercli-log', { method: 'DELETE' });
+        window.refreshPowerCliLog();
+      } catch (e) { toast(e.message, true); }
+    };
+
+    // ---------- Panel Auditoría ----------
+    window.toggleAudit = function () {
+      const panel = $('audit-panel');
+      const visible = panel.style.display === 'block';
+      panel.style.display = visible ? 'none' : 'block';
+      if (!visible) {
+        if (!$('audit-date').value) {
+          $('audit-date').value = new Date().toISOString().slice(0, 10);
+        }
+        window.refreshAudit();
+      }
+    };
+
+    window.refreshAudit = async function () {
+      const date = $('audit-date').value || new Date().toISOString().slice(0, 10);
+      const body = $('audit-body');
+      try {
+        const r = await api('/api/audit?date=' + encodeURIComponent(date) + '&limit=200');
+        if (!r.data.length) { body.innerHTML = '<em>Sin registros.</em>'; return; }
+        body.innerHTML = r.data.map(function (e) {
+          return '<div class="log-entry ' + (e.Result === 'ERROR' ? 'log-error' : '') + '">' +
+            '<div class="log-meta">' +
+              '<span class="log-mode ' + (e.Mode === 'DEMO' ? 'mode-demo' : 'mode-real') + '">' + e.Mode + '</span>' +
+              '<span class="muted">' + fmtDate(e.Timestamp) + '</span>' +
+              '<span class="log-result ' + (e.Result === 'ERROR' ? 'bad' : 'good') + '">' + e.Result + '</span>' +
+              (e.Vm ? '<span class="muted">' + escapeHtml(e.Vm) + '</span>' : '') +
+              (e.Action ? '<span class="muted">' + escapeHtml(e.Action) + '</span>' : '') +
+            '</div>' +
+            '<code>' + escapeHtml(e.Command) + '</code>' +
+            (e.Reason ? '<div class="log-note" style="color:var(--muted)">Motivo: ' + escapeHtml(e.Reason) + '</div>' : '') +
+            (e.Note   ? '<div class="log-note">' + escapeHtml(e.Note) + '</div>' : '') +
+          '</div>';
+        }).join('');
+      } catch (e) { body.innerHTML = '<em>Error: ' + escapeHtml(e.message) + '</em>'; }
+    };
+
+    function refreshIfVisible() {
+      if ($('powercli-panel').style.display === 'block') window.refreshPowerCliLog();
+      if ($('audit-panel').style.display    === 'block') window.refreshAudit();
+    }
+
+    // ---------- Sesión / Login ----------
+    async function loadKnownVCenters() {
+      try {
+        const r = await api('/api/vcenters');
+        const sel = $('login-vcenter');
+        sel.innerHTML = '';
+        (r.data || []).forEach(v => {
+          const opt = document.createElement('option');
+          opt.value = v; opt.textContent = v;
+          sel.appendChild(opt);
+        });
+        if ((r.data || []).length === 0) {
+          const opt = document.createElement('option');
+          opt.value = ''; opt.textContent = '— Añade un vCenter —';
+          sel.appendChild(opt);
+        }
+      } catch (e) { console.warn('vcenters', e); }
+    }
+
+    window.loginAddVCenter = async function () {
+      const v = $('login-new-vcenter').value.trim();
+      if (!v) { toast('Escribe un host o IP de vCenter', true); return; }
+      try {
+        const r = await api('/api/vcenters', { method: 'POST', body: JSON.stringify({ vcenter: v }) });
+        $('login-new-vcenter').value = '';
+        await loadKnownVCenters();
+        $('login-vcenter').value = v;
+        toast('vCenter añadido');
+      } catch (e) { toast(e.message, true); }
+    };
+
+    window.loginSubmit = async function (btn) {
+      const vcenter = $('login-vcenter').value;
+      const user    = $('login-user').value.trim();
+      const pass    = $('login-pass').value;
+      if (!vcenter) { toast('Selecciona o añade un vCenter', true); return; }
+      if (!user || !pass) { toast('Usuario y contraseña obligatorios', true); return; }
+      const done = withBusy(btn, 'Conectando…');
+      try {
+        const r = await api('/api/session', {
+          method: 'POST',
+          body: JSON.stringify({ user, password: pass, vcenter })
+        });
+        $('login-pass').value = '';
+        await enterApp(r.user, r.vcenter);
+        toast('Sesión iniciada como ' + r.user);
+      } catch (e) { toast(e.message, true); }
+      finally { done(); }
+    };
+
+    window.logoutSubmit = async function () {
+      try { await api('/api/session/logout', { method: 'POST' }); } catch (e) {}
+      showLogin();
+      toast('Sesión cerrada');
+    };
+
+    function showLogin() {
+      $('login-overlay').style.display = 'block';
+      $('logout-btn').style.display = 'none';
+      $('user-badge').style.display = 'none';
+      const main = document.querySelector('main:not(#login-overlay)');
+      if (main) main.style.display = 'none';
+      loadKnownVCenters();
+    }
+
+    async function enterApp(user, vcenter) {
+      $('login-overlay').style.display = 'none';
+      $('logout-btn').style.display = 'inline-block';
+      $('user-badge').style.display = 'inline';
+      $('user-badge').textContent = user + ' @ ' + vcenter;
+      const main = document.querySelector('main:not(#login-overlay)');
+      if (main) main.style.display = 'block';
+
+      try { await initPowerCliLog(); } catch (e) { console.warn(e); }
+      try { await loadMode(); }        catch (e) { console.warn(e); }
+      try { await loadVms(); }         catch (e) { console.warn(e); }
+    }
+
+    async function boot() {
+      try {
+        const r = await api('/api/session');
+        await enterApp(r.user, r.vcenter);
+      } catch (e) {
+        showLogin();
+      }
+    }
+
+    document.addEventListener('DOMContentLoaded', boot);
+  })();
+  </script>
+</body>
+</html>

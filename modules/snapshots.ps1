@@ -1,19 +1,39 @@
-Add-PodeRoute -Method Post -Path '/api/vms/:name/snapshots' -ScriptBlock {
+﻿Add-PodeRoute -Method Post -Path '/api/vms/:name/snapshots' -ScriptBlock {
     try {
-        $name = $WebEvent.Parameters['name']
-        $snap = Get-BodyValue $WebEvent.Data 'name'
-        if (-not $snap) { Write-ErrorResponse "El nombre del snapshot es obligatorio" 400; return }
+        $name   = $WebEvent.Parameters['name']
+        $snap   = $WebEvent.Data['name']
+        $reason = [string]$WebEvent.Data['reason']
+        if (-not $snap) {
+            Write-PodeJsonResponse -StatusCode 400 -Value @{ ok = $false; error = "Nombre obligatorio" }
+            return
+        }
         New-VMSnapshot -Name $name -SnapName $snap `
-            -Description (Get-BodyValue $WebEvent.Data 'description' '') `
-            -Memory ([bool](Get-BodyValue $WebEvent.Data 'memory' $false)) `
-            -Quiesce ([bool](Get-BodyValue $WebEvent.Data 'quiesce' $false))
-        Write-Ok -Message "Snapshot '$snap' creado en $name"
-    } catch { Write-ErrorResponse $_.Exception.Message 500 }
+            -Description ([string]$WebEvent.Data['description']) `
+            -Memory ([bool]$WebEvent.Data['memory']) `
+            -Quiesce ([bool]$WebEvent.Data['quiesce']) `
+            -Reason $reason
+        Write-PodeJsonResponse -StatusCode 200 -Value @{ ok = $true; message = "Snapshot '$snap' creado" }
+    } catch {
+        Write-PodeJsonResponse -StatusCode 500 -Value @{ ok = $false; error = $_.Exception.Message }
+    }
 }
 
 Add-PodeRoute -Method Delete -Path '/api/vms/:name/snapshots/:snap' -ScriptBlock {
     try {
-        Remove-VMSnapshot -Name $WebEvent.Parameters['name'] -SnapName $WebEvent.Parameters['snap']
-        Write-Ok -Message "Snapshot eliminado"
-    } catch { Write-ErrorResponse $_.Exception.Message 500 }
+        $reason = [string]$WebEvent.Data['reason']
+        Remove-VMSnapshot -Name $WebEvent.Parameters['name'] -SnapName $WebEvent.Parameters['snap'] -Reason $reason
+        Write-PodeJsonResponse -StatusCode 200 -Value @{ ok = $true; message = "Snapshot eliminado" }
+    } catch {
+        Write-PodeJsonResponse -StatusCode 500 -Value @{ ok = $false; error = $_.Exception.Message }
+    }
+}
+
+Add-PodeRoute -Method Post -Path '/api/vms/:name/snapshots/:snap/restore' -ScriptBlock {
+    try {
+        $reason = [string]$WebEvent.Data['reason']
+        Restore-VMSnapshot -Name $WebEvent.Parameters['name'] -SnapName $WebEvent.Parameters['snap'] -Reason $reason
+        Write-PodeJsonResponse -StatusCode 200 -Value @{ ok = $true; message = "VM restaurada al snapshot" }
+    } catch {
+        Write-PodeJsonResponse -StatusCode 500 -Value @{ ok = $false; error = $_.Exception.Message }
+    }
 }

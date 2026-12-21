@@ -1,17 +1,5 @@
-# ============================================================
-#  CONEXIÓN A vCenter
-#  - Recupera credenciales de SecretStore (nunca del código)
-#  - Soporta Basic (Credential) y OIDC (OAuth -> SAML)
-#  - Evita fugas de contraseña en logs de PowerShell
-# ============================================================
+﻿$script:VC = $null
 
-$script:VC = $null
-
-# ------------------------------------------------------------
-#  Utilidad: convertir texto plano a SecureString sin dejar
-#  rastro en el log de Operacional de PowerShell.
-#  (ConvertTo-SecureString -AsPlainText registra el valor)
-# ------------------------------------------------------------
 function ConvertTo-SecureStringSafe {
     param([Parameter(Mandatory)][string]$PlainText)
     $sec = New-Object System.Security.SecureString
@@ -20,99 +8,58 @@ function ConvertTo-SecureStringSafe {
     return $sec
 }
 
-# ------------------------------------------------------------
-#  Carga de módulos de almacenamiento seguro (bajo demanda)
-# ------------------------------------------------------------
 function Ensure-SecretModule {
     if (-not (Get-Module -Name Microsoft.PowerShell.SecretManagement)) {
         Import-Module Microsoft.PowerShell.SecretManagement -ErrorAction Stop
     }
 }
 
-# ------------------------------------------------------------
-#  Configuración TLS hacia vCenter
-# ------------------------------------------------------------
 function Set-VCTlsPolicy {
     if (-not (Get-Module -Name VMware.VimAutomation.Core)) {
         Import-Module VMware.VimAutomation.Core -ErrorAction Stop
     }
-    Set-PowerCLIConfiguration -InvalidCertificateAction $script:VCTlsAction `
+    Set-PowerCLIConfiguration -InvalidCertificateAction $global:VMConfig.VCTlsAction `
         -Confirm:$false -Scope Session | Out-Null
 }
 
-# ------------------------------------------------------------
-#  Autenticación Basic: recupera PSCredential de SecretStore
-# ------------------------------------------------------------
 function Connect-VCenterBasic {
     Ensure-SecretModule
-
-    $cred = Get-Secret -Name $script:VCenterSecretName -AsPSCredential -ErrorAction Stop
+    $cred = Get-Secret -Name $global:VMConfig.VCenterSecretName -AsPSCredential -ErrorAction Stop
     if (-not $cred) {
-        throw "No se encontró el secreto '$($script:VCenterSecretName)' en SecretStore. " +
-              "Ejecuta Set-Secret -Name '$($script:VCenterSecretName)' -Secret (Get-Credential)"
+        throw "No se encontró el secreto '$($global:VMConfig.VCenterSecretName)' en SecretStore."
     }
-
-    Write-Host "🔐 Conectando a $($script:VCenterServer) (Basic, usuario: $($cred.UserName))" -ForegroundColor Cyan
-    return Connect-VIServer -Server $script:VCenterServer -Credential $cred -Force
+    return Connect-VIServer -Server $global:VMConfig.VCenterServer -Credential $cred -Force
 }
 
-# ------------------------------------------------------------
-#  Autenticación OIDC: OAuth -> SAML
-# ------------------------------------------------------------
 function Connect-VCenterOIDC {
     Ensure-SecretModule
-
-    if (-not (Get-Command New-OAuthSecurityContext -ErrorAction SilentlyContinue)) {
-        throw "New-OAuthSecurityContext no está disponible. Verifica la versión de PowerCLI (requiere 13.x+)."
-    }
-
-    $clientSecret = Get-Secret -Name $script:OIDC.ClientSecretName -AsPlainText -ErrorAction Stop
-    if (-not $clientSecret) {
-        throw "No se encontró el ClientSecret '$($script:OIDC.ClientSecretName)' en SecretStore."
-    }
-
-    Write-Host "🔐 Conectando a $($script:VCenterServer) (OIDC, IdP: $($script:OIDC.TokenEndpointUrl))" -ForegroundColor Cyan
-
-    # 1. Contexto OAuth (la ventana interactiva se abrirá en el navegador)
+    $clientSecret = Get-Secret -Name $global:VMConfig.OIDC.ClientSecretName -AsPlainText -ErrorAction Stop
     $oauth = New-OAuthSecurityContext `
-        -TokenEndpointUrl        $script:OIDC.TokenEndpointUrl `
-        -AuthorizationEndpointUrl $script:OIDC.AuthorizationEndpointUrl `
-        -RedirectUrl             $script:OIDC.RedirectUrl `
-        -ClientId                $script:OIDC.ClientId `
-        -ClientSecret            $clientSecret
-
-    # 2. Intercambio a SAML
+        -TokenEndpointUrl         $global:VMConfig.OIDC.TokenEndpointUrl `
+        -AuthorizationEndpointUrl $global:VMConfig.OIDC.AuthorizationEndpointUrl `
+        -RedirectUrl              $global:VMConfig.OIDC.RedirectUrl `
+        -ClientId                 $global:VMConfig.OIDC.ClientId `
+        -ClientSecret             $clientSecret
     $saml = New-VISamlSecurityContext `
-        -VCenterServer        $script:VCenterServer `
+        -VCenterServer        $global:VMConfig.VCenterServer `
         -OAuthSecurityContext $oauth
-
-    # 3. Conexión final
-    return Connect-VIServer -Server $script:VCenterServer -SamlSecurityContext $saml
+    return Connect-VIServer -Server $global:VMConfig.VCenterServer -SamlSecurityContext $saml
 }
 
-# ------------------------------------------------------------
-#  Punto de entrada único (lo que llama la fachada)
-# ------------------------------------------------------------
 function Connect-VCenterIfNeeded {
     if ($script:VC -and $script:VC.IsConnected) { return $script:VC }
-
     Set-VCTlsPolicy
-
-    switch ($script:AuthMode) {
+    switch ($global:VMConfig.AuthMode) {
         "OIDC"  { $script:VC = Connect-VCenterOIDC }
         "Basic" { $script:VC = Connect-VCenterBasic }
-        default { throw "AuthMode no válido: '$($script:AuthMode)'. Usa 'Basic' o 'OIDC'." }
+        default { throw "AuthMode no válido: '$($global:VMConfig.AuthMode)'." }
     }
     return $script:VC
 }
 
-# ------------------------------------------------------------
-#  Desconexión ordenada (útil al parar el servidor)
-# ------------------------------------------------------------
 function Disconnect-VCenterIfConnected {
     if ($script:VC -and $script:VC.IsConnected) {
-        try { Disconnect-VIServer -Server $script:VC -Confirm:$false | Out-Null }
-        catch { }
+        try { Disconnect-VIServer -Server $script:VC -Confirm:$false | Out-Null } catch { }
         $script:VC = $null
     }
 }
